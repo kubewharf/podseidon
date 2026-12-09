@@ -23,8 +23,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes/fake"
+	kubetesting "k8s.io/client-go/testing"
 	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
@@ -42,6 +47,7 @@ import (
 	pprutil "github.com/kubewharf/podseidon/util/podprotector"
 
 	"github.com/kubewharf/podseidon/aggregator/aggregator"
+	"github.com/kubewharf/podseidon/aggregator/budgetdispatcher"
 	"github.com/kubewharf/podseidon/aggregator/observer"
 	"github.com/kubewharf/podseidon/aggregator/synctime"
 )
@@ -383,6 +389,73 @@ type ExpectLaterState struct {
 
 const TestPprName = "test"
 
+//nolint:paralleltest // klog InitFlags cannot be called in parallel
+func TestReconcileBudgetDispatch(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			clk := clocktesting.NewFakeClock(time.Now())
+			// Start with an existing cell so the first reconcile can publish.
+			tc := TestCase{
+				MinAvailable: 0, MinReadySeconds: 0,
+				InitialCells: []podseidonv1a1.PodProtectorCellStatus{{CellId: "default"}},
+				Pods:         nil, ExpectInitial: ExpectState{
+					ErrTag: optional.None[string](), Summary: podseidonv1a1.PodProtectorStatusSummary{},
+					AssertNoCells: false, AssertPendingReplicas: false, PendingReplicas: nil, UnscheduledPendingReplicas: nil,
+				}, ExpectLater: optional.None[ExpectLaterState](),
+			}
+			coreClient := tc.CoreClient()
+			workerClient := kube.MockClient(&policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{
+				Name: TestPprName, Namespace: metav1.NamespaceDefault,
+			}})
+			client := workerClient.NativeClientSet().(*fake.Clientset)
+			patchAttempts := make(chan struct{}, 16)
+			client.PrependReactor("patch", "poddisruptionbudgets", func(action kubetesting.Action) (bool, runtime.Object, error) {
+				patchAttempts <- struct{}{}
+				if len(patchAttempts) == 1 {
+					return true, nil, apierrors.NewConflict(
+						schema.GroupResource{Group: "policy", Resource: "poddisruptionbudgets"}, action.GetResource().Resource, nil)
+				}
+				return false, nil, nil
+			})
+			reconciles := make(chan error, 16)
+			//nolint:exhaustruct
+			obs := observer.Observer{EndReconcile: func(_ context.Context, arg observer.EndReconcile) {
+				reconciles <- arg.Err
+			}}.Join(observer.NewLoggingObserver())
+			cmd.MockStartupWithCliArgs(ctx, []func(*component.DepRequests){
+				o11yklog.RequestKlogArgs,
+				component.ApiOnly("core-kube", coreClient),
+				component.ApiOnly("worker-kube", workerClient),
+				component.ApiOnly("observer-aggregator", obs),
+				component.ApiOnly("default-admission-history-config", &defaultconfig.Options{
+					MaxConcurrentLag: ptr.To(int32(0)), CompactThreshold: ptr.To(int32(100)), AggregationRate: ptr.To(time.Duration(0)),
+				}),
+				synctime.ProvideClock(clk, true),
+				component.RequireDep(aggregator.NewController(aggregator.ControllerArgs{Clock: clk, BudgetMapping: budgetdispatcher.Mapping{
+					ResolvePDB: func(*podseidonv1a1.PodProtector) (string, bool) { return TestPprName, true },
+					MatchesPDB: func(*podseidonv1a1.PodProtector, *policyv1.PodDisruptionBudget) bool { return true },
+				}})),
+				pprutil.RequireSingleSourceProvider(pprutil.SingleSourceProviderArgs{ClusterName: "core"}, true),
+			}, []string{"--aggregator-publish-budget=" + fmt.Sprint(enabled)})
+			require.Eventually(t, func() bool { return len(reconciles) > 0 }, time.Second*5, time.Millisecond*10)
+			if enabled {
+				require.Eventually(t, func() bool {
+					pdb, err := client.PolicyV1().PodDisruptionBudgets(metav1.NamespaceDefault).Get(ctx, TestPprName, metav1.GetOptions{})
+					return err == nil && pdb.Annotations["podseidon.kubewharf.io/fed-disruption-allowed"] == "0"
+				}, time.Second*5, time.Millisecond*10)
+				require.GreaterOrEqual(t, len(patchAttempts), 2, "original worker retries failed publication")
+			} else {
+				require.Empty(t, patchAttempts)
+				for _, action := range client.Actions() {
+					require.NotEqual(t, "poddisruptionbudgets", action.GetResource().Resource)
+				}
+			}
+		})
+	}
+}
+
 func (tc TestCase) CoreClient() *kube.Client {
 	return kube.MockClient(
 		&podseidonv1a1.PodProtector{
@@ -475,7 +548,7 @@ func testReconcile(
 		}),
 		synctime.ProvideClock(clk, true),
 		component.RequireDep(aggregator.NewController(aggregator.ControllerArgs{
-			Clock: clk,
+			Clock: clk, BudgetMapping: budgetdispatcher.Mapping{ResolvePDB: nil, MatchesPDB: nil},
 		})),
 		pprutil.RequireSingleSourceProvider(pprutil.SingleSourceProviderArgs{ClusterName: "core"}, true),
 	}, []string{"--klog-v=6"})

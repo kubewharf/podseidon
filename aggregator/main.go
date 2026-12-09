@@ -29,6 +29,7 @@ import (
 	workerobserver "github.com/kubewharf/podseidon/util/worker/observer"
 
 	"github.com/kubewharf/podseidon/aggregator/aggregator"
+	"github.com/kubewharf/podseidon/aggregator/budgetdispatcher"
 	aggregatorobserver "github.com/kubewharf/podseidon/aggregator/observer"
 	"github.com/kubewharf/podseidon/aggregator/synctime"
 	"github.com/kubewharf/podseidon/aggregator/updatetrigger"
@@ -44,7 +45,7 @@ func main() {
 		aggregatorobserver.Provide,
 		pprutilobserver.ProvideInformer,
 		component.RequireDep(aggregator.NewController(aggregator.ControllerArgs{
-			Clock: clock.RealClock{},
+			Clock: clock.RealClock{}, BudgetMapping: budgetdispatcher.Mapping{ResolvePDB: nil, MatchesPDB: nil},
 		})),
 		pprutil.RequireSingleSourceProvider(pprutil.SingleSourceProviderArgs{ClusterName: "core"}, true),
 		synctime.DefaultImpls,

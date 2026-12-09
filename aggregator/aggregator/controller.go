@@ -50,6 +50,7 @@ import (
 	"github.com/kubewharf/podseidon/util/util"
 	"github.com/kubewharf/podseidon/util/worker"
 
+	"github.com/kubewharf/podseidon/aggregator/budgetdispatcher"
 	"github.com/kubewharf/podseidon/aggregator/constants"
 	"github.com/kubewharf/podseidon/aggregator/observer"
 	"github.com/kubewharf/podseidon/aggregator/synctime"
@@ -59,6 +60,7 @@ var NewController = component.Declare(
 	func(ControllerArgs) string { return "aggregator" },
 	func(_ ControllerArgs, fs *flag.FlagSet) ControllerOptions {
 		return ControllerOptions{
+			publishBudget: fs.Bool("publish-budget", false, "publish global PPR budget to member PDB annotations"),
 			cellId: fs.String(
 				"cell-id",
 				"default",
@@ -155,9 +157,12 @@ var NewController = component.Declare(
 
 type ControllerArgs struct {
 	Clock clock.WithTicker
+	// BudgetMapping optionally identifies member PDBs for global budget publication.
+	BudgetMapping budgetdispatcher.Mapping
 }
 
 type ControllerOptions struct {
+	publishBudget     *bool // publishBudget enables stateless member PDB publication after reconciliation.
 	cellId            *string
 	pprLabelSelector  *labels.Selector
 	podLabelSelector  *labels.Selector
@@ -281,7 +286,14 @@ func initController(
 
 	queue.SetExecutor(
 		func(ctx context.Context, item pprutil.PodProtectorKey) error {
-			return reconcile(ctx, args, options, deps, queue, &state.caches, item)
+			aggregationErr := reconcile(ctx, args, options, deps, queue, &state.caches, item)
+			if !*options.publishBudget {
+				return aggregationErr
+			}
+			// Read the latest PPR after every reconciliation. Publication errors
+			// use the same worker retry; no separate state, queue or timers.
+			return errors.Join(aggregationErr, budgetdispatcher.Dispatch(ctx, item, deps.pprInformer.Get(),
+				deps.workerClient.Get().NativeClientSet().PolicyV1(), args.BudgetMapping, *options.cellId))
 		},
 		prereqs,
 	)
