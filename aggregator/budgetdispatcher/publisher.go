@@ -20,10 +20,6 @@ import (
 	"strconv"
 
 	policyv1 "k8s.io/api/policy/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	policyv1client "k8s.io/client-go/kubernetes/typed/policy/v1"
 
 	podseidonv1a1 "github.com/kubewharf/podseidon/apis/v1alpha1"
 
@@ -49,7 +45,7 @@ type Mapping struct {
 // to the existing worker for retry. Missing objects require no publication.
 func Dispatch(
 	ctx context.Context, key pprutil.PodProtectorKey, informer pprutil.IndexedInformer,
-	client policyv1client.PolicyV1Interface, mapping Mapping, cellID string,
+	client *PDBClient, mapping Mapping, cellID string,
 ) error {
 	if mapping.ResolvePDB == nil || mapping.MatchesPDB == nil {
 		return errors.TagErrorf("InvalidBudgetMapping", "budget publication requires PDB mapping callbacks")
@@ -75,8 +71,8 @@ func Dispatch(
 	if ppr.Status.Summary.EstimatedAvailable > ppr.Spec.MinAvailable {
 		budget = ppr.Status.Summary.EstimatedAvailable - ppr.Spec.MinAvailable
 	}
-	pdb, err := client.PodDisruptionBudgets(key.Namespace).Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
+	pdb, version, err := client.get(ctx, key.Namespace, name)
+	if isMissingPDB(err, name) {
 		// Octagram may deliberately omit the PDB for small workloads.
 		return nil
 	}
@@ -99,11 +95,7 @@ func Dispatch(
 	if err != nil {
 		return errors.TagWrapf("BudgetPatchEncode", err, "encode member budget patch")
 	}
-	_, err = client.PodDisruptionBudgets(key.Namespace).Patch(ctx, name, types.MergePatchType, body, metav1.PatchOptions{})
-	if err != nil {
-		return errors.TagWrapf("BudgetPatchPDB", err, "patch member budget")
-	}
-	return nil
+	return client.patch(ctx, key.Namespace, name, version, body)
 }
 
 // hasCell restricts publication to PPRs associated with this member.

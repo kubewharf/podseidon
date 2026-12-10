@@ -410,6 +410,9 @@ func TestReconcileBudgetDispatch(t *testing.T) {
 				Name: TestPprName, Namespace: metav1.NamespaceDefault,
 			}})
 			client := workerClient.NativeClientSet().(*fake.Clientset)
+			client.Resources = []*metav1.APIResourceList{{
+				GroupVersion: "policy/v1", APIResources: []metav1.APIResource{{Name: "poddisruptionbudgets"}},
+			}}
 			patchAttempts := make(chan struct{}, 16)
 			client.PrependReactor("patch", "poddisruptionbudgets", func(action kubetesting.Action) (bool, runtime.Object, error) {
 				patchAttempts <- struct{}{}

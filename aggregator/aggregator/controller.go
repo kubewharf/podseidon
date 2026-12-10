@@ -284,6 +284,10 @@ func initController(
 		prereqs[fmt.Sprintf("pod-informer-%d-synced", shardNumber)] = worker.HasSyncedPrereq(podInformer.HasSynced)
 	}
 
+	var pdbClient *budgetdispatcher.PDBClient
+	if *options.publishBudget {
+		pdbClient = budgetdispatcher.NewPDBClient(deps.workerClient.Get().NativeClientSet())
+	}
 	queue.SetExecutor(
 		func(ctx context.Context, item pprutil.PodProtectorKey) error {
 			aggregationErr := reconcile(ctx, args, options, deps, queue, &state.caches, item)
@@ -293,7 +297,7 @@ func initController(
 			// Read the latest PPR after every reconciliation. Publication errors
 			// use the same worker retry; no separate state, queue or timers.
 			return errors.Join(aggregationErr, budgetdispatcher.Dispatch(ctx, item, deps.pprInformer.Get(),
-				deps.workerClient.Get().NativeClientSet().PolicyV1(), args.BudgetMapping, *options.cellId))
+				pdbClient, args.BudgetMapping, *options.cellId))
 		},
 		prereqs,
 	)
