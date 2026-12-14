@@ -423,6 +423,8 @@ func TestReconcileBudgetDispatch(t *testing.T) {
 				return false, nil, nil
 			})
 			reconciles := make(chan error, 16)
+			factoryCalls := make(chan struct{}, 1)
+			validationCalls := 0
 			//nolint:exhaustruct
 			obs := observer.Observer{EndReconcile: func(_ context.Context, arg observer.EndReconcile) {
 				reconciles <- arg.Err
@@ -439,17 +441,29 @@ func TestReconcileBudgetDispatch(t *testing.T) {
 				component.RequireDep(aggregator.NewController(aggregator.ControllerArgs{Clock: clk, BudgetMapping: budgetdispatcher.Mapping{
 					ResolvePDB: func(*podseidonv1a1.PodProtector) (string, bool) { return TestPprName, true },
 					MatchesPDB: func(*podseidonv1a1.PodProtector, *policyv1.PodDisruptionBudget) bool { return true },
+				}, NewBudgetClient: func(worker *kube.Client) (*budgetdispatcher.PDBClient, error) {
+					factoryCalls <- struct{}{}
+					require.Same(t, workerClient, worker)
+					return budgetdispatcher.NewPDBClientWithPolicyV1(worker.NativeClientSet().PolicyV1()), nil
+				}, CheckTargetSupportPodSharding: func(worker *kube.Client, shards int) error {
+					validationCalls++
+					require.Same(t, workerClient, worker)
+					require.Equal(t, 1, shards)
+					return nil
 				}})),
 				pprutil.RequireSingleSourceProvider(pprutil.SingleSourceProviderArgs{ClusterName: "core"}, true),
 			}, []string{"--aggregator-publish-budget=" + fmt.Sprint(enabled)})
+			require.Equal(t, 1, validationCalls, "capability validation is independent of budget publication")
 			require.Eventually(t, func() bool { return len(reconciles) > 0 }, time.Second*5, time.Millisecond*10)
 			if enabled {
+				require.Len(t, factoryCalls, 1)
 				require.Eventually(t, func() bool {
 					pdb, err := client.PolicyV1().PodDisruptionBudgets(metav1.NamespaceDefault).Get(ctx, TestPprName, metav1.GetOptions{})
 					return err == nil && pdb.Annotations["podseidon.kubewharf.io/fed-disruption-allowed"] == "0"
 				}, time.Second*5, time.Millisecond*10)
 				require.GreaterOrEqual(t, len(patchAttempts), 2, "original worker retries failed publication")
 			} else {
+				require.Empty(t, factoryCalls)
 				require.Empty(t, patchAttempts)
 				for _, action := range client.Actions() {
 					require.NotEqual(t, "poddisruptionbudgets", action.GetResource().Resource)
@@ -552,6 +566,7 @@ func testReconcile(
 		synctime.ProvideClock(clk, true),
 		component.RequireDep(aggregator.NewController(aggregator.ControllerArgs{
 			Clock: clk, BudgetMapping: budgetdispatcher.Mapping{ResolvePDB: nil, MatchesPDB: nil},
+			NewBudgetClient: nil, CheckTargetSupportPodSharding: nil,
 		})),
 		pprutil.RequireSingleSourceProvider(pprutil.SingleSourceProviderArgs{ClusterName: "core"}, true),
 	}, []string{"--klog-v=6"})

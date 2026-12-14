@@ -159,6 +159,13 @@ type ControllerArgs struct {
 	Clock clock.WithTicker
 	// BudgetMapping optionally identifies member PDBs for global budget publication.
 	BudgetMapping budgetdispatcher.Mapping
+	// NewBudgetClient optionally constructs a caller-adapted member PDB client.
+	// It runs once at startup only when publication is enabled. Nil retains
+	// native API discovery; failures abort startup rather than bypass adaptation.
+	NewBudgetClient func(*kube.Client) (*budgetdispatcher.PDBClient, error)
+	// CheckTargetSupportPodSharding optionally checks client capabilities before creating
+	// Pod informer shards. Nil keeps the native server capability contract.
+	CheckTargetSupportPodSharding func(*kube.Client, int) error
 }
 
 type ControllerOptions struct {
@@ -240,6 +247,11 @@ func initController(
 	if *options.podInformerShards < 1 {
 		return nil, errors.TagErrorf("TooFewShards", "--aggregator-pod-informer-shards must be a positive integer")
 	}
+	if args.CheckTargetSupportPodSharding != nil {
+		if err := args.CheckTargetSupportPodSharding(deps.workerClient.Get(), *options.podInformerShards); err != nil {
+			return nil, errors.TagWrapf("PodInformerCapabilities", err, "validate worker Pod informer capabilities")
+		}
+	}
 
 	podIndex := labelindex.NewLocked(
 		labelindex.NewNamespaced(labelindex.NewSets[string], labelindex.ErrorErrAdapter{}),
@@ -286,7 +298,11 @@ func initController(
 
 	var pdbClient *budgetdispatcher.PDBClient
 	if *options.publishBudget {
-		pdbClient = budgetdispatcher.NewPDBClient(deps.workerClient.Get().NativeClientSet())
+		var err error
+		pdbClient, err = newBudgetClient(args, deps.workerClient.Get())
+		if err != nil {
+			return nil, err
+		}
 	}
 	queue.SetExecutor(
 		func(ctx context.Context, item pprutil.PodProtectorKey) error {
@@ -309,6 +325,20 @@ func initController(
 	})
 
 	return state, nil
+}
+
+func newBudgetClient(args ControllerArgs, memberClient *kube.Client) (*budgetdispatcher.PDBClient, error) {
+	if args.NewBudgetClient == nil {
+		return budgetdispatcher.NewPDBClient(memberClient.NativeClientSet()), nil
+	}
+	client, err := args.NewBudgetClient(memberClient)
+	if err != nil {
+		return nil, errors.TagWrapf("BudgetClient", err, "initialize member budget client")
+	}
+	if client == nil {
+		return nil, errors.TagErrorf("BudgetClient", "member budget client factory returned nil")
+	}
+	return client, nil
 }
 
 func enqueueDelayed(

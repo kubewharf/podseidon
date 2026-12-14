@@ -25,15 +25,18 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	policyv1client "k8s.io/client-go/kubernetes/typed/policy/v1"
 
 	"github.com/kubewharf/podseidon/util/errors"
 )
 
-// PDBClient selects the member's served PDB API without adding an informer.
-// Kubernetes 1.18 serves policy/v1beta1; newer clusters serve policy/v1.
+// PDBClient uses an injected policy/v1 client or discovers the native PDB API.
+// Injected clients own version adaptation; native clients retain beta support.
 type PDBClient struct {
-	// client supplies discovery and both typed PDB clients.
+	// client supplies native discovery and beta requests; nil for injected clients.
 	client kubernetes.Interface
+	// policyV1 supplies v1 requests, optionally adapted by the caller's transport.
+	policyV1 policyv1client.PolicyV1Interface
 	// mutex serializes discovery and protects the cached version.
 	mutex sync.Mutex
 	// version caches successful discovery only; empty means discover on retry.
@@ -42,7 +45,15 @@ type PDBClient struct {
 
 // NewPDBClient creates one adapter shared by the existing aggregator workers.
 func NewPDBClient(client kubernetes.Interface) *PDBClient {
-	return &PDBClient{client: client, mutex: sync.Mutex{}, version: ""}
+	return &PDBClient{client: client, policyV1: client.PolicyV1(), mutex: sync.Mutex{}, version: ""}
+}
+
+// NewPDBClientWithPolicyV1 leaves wire-version adaptation to the injected client.
+// Unlike NewPDBClient, it performs no discovery or automatic API fallback.
+// Internal consumers can wrap their transport without adding that dependency
+// to Podseidon; GET and PATCH still use the same policy/v1 client.
+func NewPDBClientWithPolicyV1(client policyv1client.PolicyV1Interface) *PDBClient {
+	return &PDBClient{client: nil, policyV1: client, mutex: sync.Mutex{}, version: "policy/v1"}
 }
 
 func (client *PDBClient) apiVersion() (string, error) {
@@ -82,7 +93,7 @@ func isMissingPDB(err error, name string) bool {
 }
 
 func (client *PDBClient) resetUnavailableVersion(version string, err error, name string) {
-	if !apierrors.IsNotFound(err) || isMissingPDB(err, name) {
+	if client.client == nil || !apierrors.IsNotFound(err) || isMissingPDB(err, name) {
 		return
 	}
 	client.mutex.Lock()
@@ -99,7 +110,7 @@ func (client *PDBClient) get(ctx context.Context, namespace, name string) (*poli
 		return nil, "", err
 	}
 	if version == "policy/v1" {
-		pdb, err := client.client.PolicyV1().PodDisruptionBudgets(namespace).Get(ctx, name, metav1.GetOptions{})
+		pdb, err := client.policyV1.PodDisruptionBudgets(namespace).Get(ctx, name, metav1.GetOptions{})
 		client.resetUnavailableVersion(version, err, name)
 		if err != nil {
 			return nil, version, errors.TagWrapf("BudgetGetPDB", err, "get member PDB")
@@ -128,7 +139,7 @@ func (client *PDBClient) patch(ctx context.Context, namespace, name, version str
 	var err error
 	// Use the GET's API version even if another worker invalidated discovery.
 	if version == "policy/v1" {
-		_, err = client.client.PolicyV1().PodDisruptionBudgets(namespace).
+		_, err = client.policyV1.PodDisruptionBudgets(namespace).
 			Patch(ctx, name, types.MergePatchType, body, metav1.PatchOptions{})
 	} else {
 		_, err = client.client.PolicyV1beta1().PodDisruptionBudgets(namespace).
