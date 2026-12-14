@@ -46,7 +46,7 @@ func main() {
 		pprutilobserver.ProvideInformer,
 		component.RequireDep(aggregator.NewController(aggregator.ControllerArgs{
 			Clock: clock.RealClock{}, BudgetMapping: budgetdispatcher.Mapping{ResolvePDB: nil, MatchesPDB: nil},
-			NewBudgetClient: nil, CheckTargetSupportPodSharding: nil,
+			CheckTargetSupportPodSharding: nil,
 		})),
 		pprutil.RequireSingleSourceProvider(pprutil.SingleSourceProviderArgs{ClusterName: "core"}, true),
 		synctime.DefaultImpls,

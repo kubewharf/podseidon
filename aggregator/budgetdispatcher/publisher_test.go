@@ -23,7 +23,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	policyv1 "k8s.io/api/policy/v1"
-	policyv1b1 "k8s.io/api/policy/v1beta1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -77,7 +76,7 @@ func TestDispatchBudget(t *testing.T) {
 			ppr.Spec.MinAvailable = tc.minimum
 			// The local cell has zero replicas; another cell holds the workload.
 			client := fake.NewClientset(pdb)
-			adapter := dispatchClient(client)
+			adapter := client.PolicyV1()
 			require.NoError(t, budgetdispatcher.Dispatch(t.Context(), dispatchKey(), informer, adapter, mapping, "local"))
 			actual, err := client.PolicyV1().PodDisruptionBudgets("default").Get(t.Context(), "workload", metav1.GetOptions{})
 			require.NoError(t, err)
@@ -100,7 +99,7 @@ func TestDispatchBudget(t *testing.T) {
 func TestDispatchSkipsAndRepairs(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{
-		"missing PPR", "unsupported", "other cell", "missing PDB", "scope mismatch",
+		"missing PPR", "unsupported", "other cell", "missing PDB", "wrapped missing PDB", "scope mismatch",
 		"equal", "unmanaged", "malformed", "negative minimum", "missing mapping",
 	} {
 		t.Run(scenario, func(t *testing.T) {
@@ -119,6 +118,12 @@ func TestDispatchSkipsAndRepairs(t *testing.T) {
 				ppr.Status.Cells = nil
 			case "missing PDB":
 				client = fake.NewClientset()
+				expectedActions = 1
+			case "wrapped missing PDB":
+				client.PrependReactor("get", "poddisruptionbudgets", func(kubetesting.Action) (bool, runtime.Object, error) {
+					return true, nil, fmt.Errorf("wrapped missing PDB: %w", apierrors.NewNotFound(
+						schema.GroupResource{Group: "policy", Resource: "poddisruptionbudgets"}, pdb.Name))
+				})
 				expectedActions = 1
 			case "scope mismatch":
 				mapping.MatchesPDB = func(*podseidonv1a1.PodProtector, *policyv1.PodDisruptionBudget) bool { return false }
@@ -142,7 +147,7 @@ func TestDispatchSkipsAndRepairs(t *testing.T) {
 			default:
 				t.Fatalf("unknown scenario %q", scenario)
 			}
-			err := budgetdispatcher.Dispatch(t.Context(), dispatchKey(), informer, dispatchClient(client), mapping, "local")
+			err := budgetdispatcher.Dispatch(t.Context(), dispatchKey(), informer, client.PolicyV1(), mapping, "local")
 			if expectedError {
 				require.Error(t, err)
 			} else {
@@ -161,7 +166,7 @@ func TestDispatchRetry(t *testing.T) {
 			_, pdb, informer := dispatchFixture()
 			mapping := dispatchMapping()
 			client := fake.NewClientset(pdb)
-			adapter := dispatchClient(client)
+			adapter := client.PolicyV1()
 			conflict := apierrors.NewConflict(schema.GroupResource{Group: "policy", Resource: "poddisruptionbudgets"}, pdb.Name, nil)
 			if operation == "informer" {
 				informer.err = conflict
@@ -182,167 +187,59 @@ func TestDispatchRetry(t *testing.T) {
 	}
 }
 
-func TestDispatchPDBVersions(t *testing.T) {
-	t.Parallel()
-	for _, scenario := range []string{"v1 preferred", "beta only", "v1 without PDB"} {
-		t.Run(scenario, func(t *testing.T) {
-			t.Parallel()
-			ppr, pdb, informer := dispatchFixture()
-			pdb.Spec.Selector = &metav1.LabelSelector{}
-			always := policyv1.AlwaysAllow
-			pdb.Spec.UnhealthyPodEvictionPolicy = &always
-			//nolint:exhaustruct // Kubernetes fields are optional; JSON fills the beta fixture.
-			beta := &policyv1b1.PodDisruptionBudget{}
-			body, err := json.Marshal(pdb)
-			require.NoError(t, err)
-			require.NoError(t, json.Unmarshal(body, beta))
-			client := fake.NewClientset(pdb, beta)
-			client.Resources = []*metav1.APIResourceList{{
-				GroupVersion: "policy/v1beta1", APIResources: []metav1.APIResource{{Name: "poddisruptionbudgets"}},
-			}}
-			expectedVersion, discoveries := "v1beta1", 2
-			switch scenario {
-			case "v1 preferred":
-				client.Resources = append(client.Resources, &metav1.APIResourceList{
-					GroupVersion: "policy/v1", APIResources: []metav1.APIResource{{Name: "poddisruptionbudgets"}},
-				})
-				expectedVersion, discoveries = "v1", 1
-			case "v1 without PDB":
-				client.Resources = append(client.Resources, &metav1.APIResourceList{GroupVersion: "policy/v1"})
-			default:
-				require.Equal(t, "beta only", scenario)
-			}
-			adapter := budgetdispatcher.NewPDBClient(client)
-			mapping := dispatchMapping()
-			mapping.MatchesPDB = func(_ *podseidonv1a1.PodProtector, actual *policyv1.PodDisruptionBudget) bool {
-				require.Equal(t, pdb.Spec.Selector, actual.Spec.Selector, "conversion preserves empty selector")
-				return true
-			}
-			for _, expected := range []string{"5", "5", "2", "0"} {
-				switch expected {
-				case "2":
-					ppr.Status.Summary.EstimatedAvailable = 5
-				case "0":
-					ppr.Status.Summary.EstimatedAvailable = 2
-				default:
-					require.Equal(t, "5", expected)
-				}
-				require.NoError(t, budgetdispatcher.Dispatch(t.Context(), dispatchKey(), informer, adapter, mapping, "local"))
-				if expectedVersion == "v1" {
-					actual, err := client.PolicyV1().PodDisruptionBudgets(pdb.Namespace).Get(t.Context(), pdb.Name, metav1.GetOptions{})
-					require.NoError(t, err)
-					require.Equal(t, expected, actual.Annotations[quota])
-					require.Equal(t, pdb.Spec, actual.Spec)
-				} else {
-					actual, err := client.PolicyV1beta1().PodDisruptionBudgets(pdb.Namespace).Get(t.Context(), pdb.Name, metav1.GetOptions{})
-					require.NoError(t, err)
-					require.Equal(t, expected, actual.Annotations[quota])
-					require.Equal(t, beta.Spec, actual.Spec)
-				}
-			}
-			patches, discoveryCalls := 0, 0
-			for _, action := range client.Actions() {
-				if action.GetResource().Resource == "resource" {
-					discoveryCalls++
-				} else if action.GetVerb() == "patch" {
-					patches++
-					require.Equal(t, expectedVersion, action.GetResource().Version)
-				}
-			}
-			require.Equal(t, 3, patches, "unchanged budget does not patch")
-			require.Equal(t, discoveries, discoveryCalls, "successful discovery is cached")
-		})
-	}
-}
-
-func TestDispatchDiscoveryRetry(t *testing.T) {
-	t.Parallel()
-	for _, scenario := range []string{"forbidden", "timeout", "no supported API"} {
-		t.Run(scenario, func(t *testing.T) {
-			t.Parallel()
-			_, pdb, informer := dispatchFixture()
-			client := fake.NewClientset(pdb)
-			adapter := dispatchClient(client)
-			switch scenario {
-			case "forbidden", "timeout":
-				var discoveryErr error
-				if scenario == "forbidden" {
-					discoveryErr = apierrors.NewForbidden(schema.GroupResource{Group: "policy", Resource: "poddisruptionbudgets"}, "", nil)
-				} else {
-					discoveryErr = apierrors.NewTimeoutError("discovery unavailable", 1)
-				}
-				client.PrependReactor("get", "resource", func(kubetesting.Action) (bool, runtime.Object, error) {
-					return true, nil, fmt.Errorf("test discovery failure: %w", discoveryErr)
-				})
-			case "no supported API":
-				client.Resources = nil
-			default:
-				t.Fatalf("unknown scenario %q", scenario)
-			}
-			require.Error(t, budgetdispatcher.Dispatch(t.Context(), dispatchKey(), informer, adapter, dispatchMapping(), "local"))
-			require.Empty(t, pdbActions(client), "failed discovery must not access or patch PDBs")
-			if scenario != "no supported API" {
-				require.Len(t, client.Actions(), 1, "permission/network failures must not fall back")
-				client.ReactionChain = client.ReactionChain[1:]
-			}
-			client.Resources = []*metav1.APIResourceList{{
-				GroupVersion: "policy/v1", APIResources: []metav1.APIResource{{Name: "poddisruptionbudgets"}},
-			}}
-			require.NoError(t, budgetdispatcher.Dispatch(t.Context(), dispatchKey(), informer, adapter, dispatchMapping(), "local"))
-			require.Len(t, pdbActions(client), 2, "failed discovery is retried")
-		})
-	}
-}
-
-func TestDispatchAPIRemoval(t *testing.T) {
+func TestDispatchRequestErrors(t *testing.T) {
 	t.Parallel()
 	for _, operation := range []string{"get", "patch"} {
 		t.Run(operation, func(t *testing.T) {
 			t.Parallel()
-			ppr, pdb, informer := dispatchFixture()
-			//nolint:exhaustruct // Kubernetes fields are optional.
-			beta := &policyv1b1.PodDisruptionBudget{
-				ObjectMeta: pdb.ObjectMeta, Spec: policyv1b1.PodDisruptionBudgetSpec{
-					Selector: pdb.Spec.Selector,
-				},
+			for _, scenario := range []string{"forbidden", "timeout", "endpoint missing", "different object missing", "different resource missing"} {
+				t.Run(scenario, func(t *testing.T) {
+					t.Parallel()
+					_, pdb, informer := dispatchFixture()
+					client := fake.NewClientset(pdb)
+					resource := schema.GroupResource{Group: "policy", Resource: "poddisruptionbudgets"}
+					var requestErr error
+					switch scenario {
+					case "forbidden":
+						requestErr = apierrors.NewForbidden(resource, pdb.Name, nil)
+					case "timeout":
+						requestErr = apierrors.NewTimeoutError("request unavailable", 1)
+					case "endpoint missing":
+						requestErr = &apierrors.StatusError{ErrStatus: metav1.Status{
+							Code: http.StatusNotFound, Reason: metav1.StatusReasonNotFound, Message: "API endpoint removed",
+						}}
+					case "different object missing":
+						requestErr = apierrors.NewNotFound(resource, "another-pdb")
+					case "different resource missing":
+						requestErr = apierrors.NewNotFound(schema.GroupResource{Group: "", Resource: "pods"}, pdb.Name)
+					default:
+						t.Fatalf("unknown scenario %q", scenario)
+					}
+					client.PrependReactor(operation, "poddisruptionbudgets", func(kubetesting.Action) (bool, runtime.Object, error) {
+						return true, nil, fmt.Errorf("test request failure: %w", requestErr)
+					})
+					require.ErrorIs(t, budgetdispatcher.Dispatch(t.Context(), dispatchKey(), informer,
+						client.PolicyV1(), dispatchMapping(), "local"), requestErr)
+					expectedActions := 1
+					if operation == "patch" {
+						expectedActions = 2
+					}
+					require.Len(t, client.Actions(), expectedActions, "failed requests must not discover or fall back")
+					for _, action := range client.Actions() {
+						require.Equal(t, resource.WithVersion("v1"), action.GetResource())
+						require.Equal(t, pdb.Namespace, action.GetNamespace())
+					}
+					client.ReactionChain = client.ReactionChain[1:]
+					require.NoError(t, budgetdispatcher.Dispatch(t.Context(), dispatchKey(), informer,
+						client.PolicyV1(), dispatchMapping(), "local"))
+				})
 			}
-			client := fake.NewClientset(pdb, beta)
-			client.Resources = []*metav1.APIResourceList{{
-				GroupVersion: "policy/v1beta1", APIResources: []metav1.APIResource{{Name: "poddisruptionbudgets"}},
-			}}
-			adapter := budgetdispatcher.NewPDBClient(client)
-			require.NoError(t, budgetdispatcher.Dispatch(t.Context(), dispatchKey(), informer, adapter, dispatchMapping(), "local"))
-			// Simulate upgrading the member after beta discovery was cached.
-			client.Resources = []*metav1.APIResourceList{{
-				GroupVersion: "policy/v1", APIResources: []metav1.APIResource{{Name: "poddisruptionbudgets"}},
-			}}
-			ppr.Status.Summary.EstimatedAvailable = 5
-			endpointErr := &apierrors.StatusError{ErrStatus: metav1.Status{
-				Code: http.StatusNotFound, Reason: metav1.StatusReasonNotFound, Message: "API endpoint removed",
-			}}
-			client.PrependReactor(operation, "poddisruptionbudgets", func(action kubetesting.Action) (bool, runtime.Object, error) {
-				require.Equal(t, "v1beta1", action.GetResource().Version)
-				return true, nil, endpointErr
-			})
-			require.ErrorIs(t, budgetdispatcher.Dispatch(t.Context(), dispatchKey(), informer, adapter, dispatchMapping(), "local"), endpointErr)
-			client.ReactionChain = client.ReactionChain[1:]
-			require.NoError(t, budgetdispatcher.Dispatch(t.Context(), dispatchKey(), informer, adapter, dispatchMapping(), "local"))
-			actual, err := client.PolicyV1().PodDisruptionBudgets(pdb.Namespace).Get(t.Context(), pdb.Name, metav1.GetOptions{})
-			require.NoError(t, err)
-			require.Equal(t, "2", actual.Annotations[quota])
 		})
 	}
 }
 
 func dispatchKey() pprutil.PodProtectorKey {
 	return pprutil.PodProtectorKey{SourceName: "core", NamespacedName: types.NamespacedName{Namespace: "default", Name: "ppr"}}
-}
-
-func dispatchClient(client *fake.Clientset) *budgetdispatcher.PDBClient {
-	client.Resources = []*metav1.APIResourceList{{
-		GroupVersion: "policy/v1", APIResources: []metav1.APIResource{{Name: "poddisruptionbudgets"}},
-	}}
-	return budgetdispatcher.NewPDBClient(client)
 }
 
 func pdbActions(client *fake.Clientset) []kubetesting.Action {

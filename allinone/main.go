@@ -57,7 +57,7 @@ func main() {
 		webhookobserver.Provide,
 		component.RequireDep(aggregator.NewController(aggregator.ControllerArgs{
 			Clock: clock.RealClock{}, BudgetMapping: budgetdispatcher.Mapping{ResolvePDB: nil, MatchesPDB: nil},
-			NewBudgetClient: nil, CheckTargetSupportPodSharding: nil,
+			CheckTargetSupportPodSharding: nil,
 		})),
 		synctime.DefaultImpls,
 		component.RequireDep(updatetrigger.New(updatetrigger.Args{})),

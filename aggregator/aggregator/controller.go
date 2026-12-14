@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
+	policyv1client "k8s.io/client-go/kubernetes/typed/policy/v1"
 	corev1listers "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/cache/sharding"
@@ -159,10 +160,6 @@ type ControllerArgs struct {
 	Clock clock.WithTicker
 	// BudgetMapping optionally identifies member PDBs for global budget publication.
 	BudgetMapping budgetdispatcher.Mapping
-	// NewBudgetClient optionally constructs a caller-adapted member PDB client.
-	// It runs once at startup only when publication is enabled. Nil retains
-	// native API discovery; failures abort startup rather than bypass adaptation.
-	NewBudgetClient func(*kube.Client) (*budgetdispatcher.PDBClient, error)
 	// CheckTargetSupportPodSharding optionally checks client capabilities before creating
 	// Pod informer shards. Nil keeps the native server capability contract.
 	CheckTargetSupportPodSharding func(*kube.Client, int) error
@@ -296,13 +293,9 @@ func initController(
 		prereqs[fmt.Sprintf("pod-informer-%d-synced", shardNumber)] = worker.HasSyncedPrereq(podInformer.HasSynced)
 	}
 
-	var pdbClient *budgetdispatcher.PDBClient
+	var pdbClient policyv1client.PolicyV1Interface
 	if *options.publishBudget {
-		var err error
-		pdbClient, err = newBudgetClient(args, deps.workerClient.Get())
-		if err != nil {
-			return nil, err
-		}
+		pdbClient = deps.workerClient.Get().NativeClientSet().PolicyV1()
 	}
 	queue.SetExecutor(
 		func(ctx context.Context, item pprutil.PodProtectorKey) error {
@@ -325,20 +318,6 @@ func initController(
 	})
 
 	return state, nil
-}
-
-func newBudgetClient(args ControllerArgs, memberClient *kube.Client) (*budgetdispatcher.PDBClient, error) {
-	if args.NewBudgetClient == nil {
-		return budgetdispatcher.NewPDBClient(memberClient.NativeClientSet()), nil
-	}
-	client, err := args.NewBudgetClient(memberClient)
-	if err != nil {
-		return nil, errors.TagWrapf("BudgetClient", err, "initialize member budget client")
-	}
-	if client == nil {
-		return nil, errors.TagErrorf("BudgetClient", "member budget client factory returned nil")
-	}
-	return client, nil
 }
 
 func enqueueDelayed(
