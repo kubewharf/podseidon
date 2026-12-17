@@ -81,8 +81,10 @@ type EndReconcile struct {
 }
 
 type MalformedCells struct {
+	PprName  string
 	Removed  int
 	Retained int
+	Err      error
 }
 
 type Action string

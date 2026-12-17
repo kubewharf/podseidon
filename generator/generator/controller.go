@@ -251,19 +251,17 @@ func ReconcileItem(
 			reqmt := pair.Right.Left
 			currentPpr := pair.Right.Right
 
-			var action observer.Action
-			currentPpr, err = tryRemoveMalformedCells(reconcileCtx, obs, pprClient, currentPpr)
-			if err == nil {
-				action, err = tryReconcile(
-					reconcileCtx,
-					obs,
-					pprClient,
-					sourceObject,
-					reqmt,
-					currentPpr,
-					&sourceFinalizerNeedsRemoval,
-				)
-			}
+			// Cleanup is best effort; failures are observed without blocking reconciliation.
+			currentPpr = tryRemoveMalformedCells(reconcileCtx, obs, pprClient, currentPpr)
+			action, err := tryReconcile(
+				reconcileCtx,
+				obs,
+				pprClient,
+				sourceObject,
+				reqmt,
+				currentPpr,
+				&sourceFinalizerNeedsRemoval,
+			)
 			if err != nil {
 				action = observer.ActionError
 			}
@@ -301,9 +299,9 @@ func tryRemoveMalformedCells(
 	obs observer.Observer,
 	pprClient podseidonv1a1client.PodseidonV1alpha1Interface,
 	currentPpr optional.Optional[*podseidonv1a1.PodProtector],
-) (optional.Optional[*podseidonv1a1.PodProtector], error) {
+) optional.Optional[*podseidonv1a1.PodProtector] {
 	if currentPpr.IsNone() {
-		return currentPpr, nil
+		return currentPpr
 	}
 
 	current := currentPpr.MustGet("checked currentPpr.IsNone() above")
@@ -324,9 +322,11 @@ func tryRemoveMalformedCells(
 
 	if removed == 0 {
 		if retained != 0 {
-			obs.MalformedCells(ctx, observer.MalformedCells{Retained: retained})
+			obs.MalformedCells(ctx, observer.MalformedCells{
+				PprName: current.Name, Removed: 0, Retained: retained, Err: nil,
+			})
 		}
-		return currentPpr, nil
+		return currentPpr
 	}
 
 	nextCells := make([]podseidonv1a1.PodProtectorCellStatus, 0, len(current.Status.Cells)-removed)
@@ -342,19 +342,27 @@ func tryRemoveMalformedCells(
 	updated, err := pprClient.PodProtectors(next.Namespace).
 		UpdateStatus(ctx, next, metav1.UpdateOptions{})
 	if err != nil {
-		return currentPpr, errors.TagWrapf(
-			"RemoveMalformedCells",
-			err,
-			"remove zero-value cells with empty cell IDs from PodProtector status",
-		)
+		obs.MalformedCells(ctx, observer.MalformedCells{
+			PprName:  current.Name,
+			Removed:  0,
+			Retained: retained,
+			Err: errors.TagWrapf(
+				"RemoveMalformedCells",
+				err,
+				"remove zero-value cells with empty cell IDs from PodProtector status",
+			),
+		})
+		return currentPpr
 	}
 
 	obs.MalformedCells(ctx, observer.MalformedCells{
+		PprName:  current.Name,
 		Removed:  removed,
 		Retained: retained,
+		Err:      nil,
 	})
 
-	return optional.Some(updated), nil
+	return optional.Some(updated)
 }
 
 func isRemovableMalformedCell(cell podseidonv1a1.PodProtectorCellStatus) bool {

@@ -78,10 +78,20 @@ func ProvideLogging() component.Declared[Observer] {
 					}
 				},
 				MalformedCells: func(ctx context.Context, arg MalformedCells) {
+					if arg.Err != nil {
+						klog.FromContext(ctx).WithCallDepth(1).Error(
+							arg.Err,
+							"Failed to clean PodProtector cells with empty cell ID",
+							"pprName", arg.PprName,
+							"retained", arg.Retained,
+						)
+						return
+					}
 					klog.FromContext(ctx).
 						WithCallDepth(1).
 						Info(
 							"Processed PodProtector cells with empty cell ID",
+							"pprName", arg.PprName,
 							"removed", arg.Removed,
 							"retained", arg.Retained,
 						)
