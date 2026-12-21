@@ -835,9 +835,9 @@ func aggregateStatus(
 			availableReplicas++
 		}
 
-		if pod.Status.Phase == corev1.PodPending {
+		if podStatus.IsPending {
 			pendingReplicas++
-			if pod.Spec.NodeName == "" {
+			if podStatus.IsUnscheduled {
 				unscheduledPendingReplicas++
 			}
 		}

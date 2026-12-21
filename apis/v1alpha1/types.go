@@ -122,8 +122,8 @@ type PodProtectorAggregation struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	PendingReplicas *int32 `json:"pendingReplicas,omitempty"`
-	// Number of pods selected by this PodProtector that are currently in Pending phase
-	// and have no node assignment when observed by aggregator.
+	// Number of pods selected by this PodProtector that are in Pending phase with
+	// no node assignment and a PodScheduled condition of False when observed by the aggregator.
 	// Pods may be selected by multiple PodProtectors, so this value must not be summed across PodProtectors.
 	// A nil value means that the aggregator has not reported this field.
 	// +optional

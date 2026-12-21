@@ -26,18 +26,22 @@ import (
 )
 
 type PodStatus struct {
-	IsScheduled bool
-	IsRunning   bool
-	IsReady     bool
-	IsAvailable bool
+	IsScheduled   bool
+	IsRunning     bool
+	IsReady       bool
+	IsAvailable   bool
+	IsPending     bool
+	IsUnscheduled bool // Requires an empty node name and an explicit PodScheduled=False condition.
 }
 
 func GetPodStatus(clk clock.Clock, pod *corev1.Pod, minReadySeconds int32, requeue *optional.Optional[time.Duration]) PodStatus {
 	return PodStatus{
-		IsScheduled: isPodConditionTrue(pod, corev1.PodScheduled),
-		IsRunning:   pod.Status.Phase == corev1.PodRunning,
-		IsReady:     isPodConditionTrue(pod, corev1.PodReady),
-		IsAvailable: IsPodAvailable(clk, pod, minReadySeconds, requeue),
+		IsScheduled:   hasPodCondition(pod, corev1.PodScheduled, corev1.ConditionTrue),
+		IsRunning:     pod.Status.Phase == corev1.PodRunning,
+		IsReady:       hasPodCondition(pod, corev1.PodReady, corev1.ConditionTrue),
+		IsAvailable:   IsPodAvailable(clk, pod, minReadySeconds, requeue),
+		IsPending:     pod.Status.Phase == corev1.PodPending,
+		IsUnscheduled: pod.Spec.NodeName == "" && hasPodCondition(pod, corev1.PodScheduled, corev1.ConditionFalse),
 	}
 }
 
@@ -80,14 +84,15 @@ func IsPodAvailable(clk clock.Clock, pod *corev1.Pod, minReadySeconds int32, req
 	return true
 }
 
-func isPodConditionTrue(
+func hasPodCondition(
 	pod *corev1.Pod,
 	conditionType corev1.PodConditionType,
+	status corev1.ConditionStatus,
 ) bool {
 	return iter.Any(iter.Map(
 		iter.FromSlice(pod.Status.Conditions),
 		func(condition corev1.PodCondition) bool {
-			return condition.Type == conditionType && condition.Status == corev1.ConditionTrue
+			return condition.Type == conditionType && condition.Status == status
 		},
 	))
 }
