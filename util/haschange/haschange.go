@@ -54,6 +54,21 @@ func Assign[CauseT Cause, T comparable](changed *Changed[CauseT], dst *T, src T,
 	}
 }
 
+// AssignPtr replaces *dst and records cause when *dst is nil or **dst differs from src.
+// A nil *dst counts as a change even when src is the zero value.
+//
+// Both changed and dst must be non-nil. Like Assign, AssignPtr uses Go equality.
+// Interface values in the compared operands must be nil or hold comparable values
+// to avoid a run-time panic.
+func AssignPtr[CauseT Cause, T comparable](changed *Changed[CauseT], dst **T, src T, cause CauseT) {
+	if *dst == nil || **dst != src {
+		// Taking &src would make src escape even when the value is unchanged.
+		value := src
+		*dst = &value
+		changed.Add(cause)
+	}
+}
+
 func (changed *Changed[CauseT]) String() string {
 	if changed.mask == 0 {
 		return "nil"
