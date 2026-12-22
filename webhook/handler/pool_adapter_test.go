@@ -146,6 +146,9 @@ func TestPoolAdapterCellInitialization(t *testing.T) {
 							IsRunning:   false,
 							IsReady:     false,
 							IsAvailable: !test.unhealthy,
+
+							IsPending:     false,
+							IsUnscheduled: false,
 						},
 					},
 				})

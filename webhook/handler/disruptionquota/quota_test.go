@@ -127,6 +127,9 @@ func TestAdmitBatchAllDeny(t *testing.T) {
 					IsRunning:   true,
 					IsReady:     true,
 					IsAvailable: true,
+
+					IsPending:     false,
+					IsUnscheduled: false,
 				},
 			},
 			{
@@ -136,6 +139,9 @@ func TestAdmitBatchAllDeny(t *testing.T) {
 					IsRunning:   true,
 					IsReady:     true,
 					IsAvailable: true,
+
+					IsPending:     false,
+					IsUnscheduled: false,
 				},
 			},
 		},
@@ -167,6 +173,9 @@ func TestAdmitBatchAllAllow(t *testing.T) {
 					IsRunning:   true,
 					IsReady:     true,
 					IsAvailable: true,
+
+					IsPending:     false,
+					IsUnscheduled: false,
 				},
 			},
 			{
@@ -176,6 +185,9 @@ func TestAdmitBatchAllAllow(t *testing.T) {
 					IsRunning:   true,
 					IsReady:     true,
 					IsAvailable: true,
+
+					IsPending:     false,
+					IsUnscheduled: false,
 				},
 			},
 		},
@@ -207,6 +219,9 @@ func TestAdmitBatchSingleTransition(t *testing.T) {
 					IsRunning:   true,
 					IsReady:     true,
 					IsAvailable: true,
+
+					IsPending:     false,
+					IsUnscheduled: false,
 				},
 			},
 			{
@@ -216,6 +231,9 @@ func TestAdmitBatchSingleTransition(t *testing.T) {
 					IsRunning:   true,
 					IsReady:     true,
 					IsAvailable: true,
+
+					IsPending:     false,
+					IsUnscheduled: false,
 				},
 			},
 			{
@@ -225,6 +243,9 @@ func TestAdmitBatchSingleTransition(t *testing.T) {
 					IsRunning:   true,
 					IsReady:     true,
 					IsAvailable: true,
+
+					IsPending:     false,
+					IsUnscheduled: false,
 				},
 			},
 		},
@@ -260,6 +281,9 @@ func TestAdmitBatchAllowAlreadyUnavailable(t *testing.T) {
 					IsRunning:   true,
 					IsReady:     true,
 					IsAvailable: false,
+
+					IsPending:     false,
+					IsUnscheduled: false,
 				},
 			},
 		},
@@ -291,6 +315,9 @@ func TestAdmitBatchAllowAlreadyRunningWithCriterion(t *testing.T) {
 					IsRunning:   true,
 					IsReady:     true,
 					IsAvailable: false,
+
+					IsPending:     false,
+					IsUnscheduled: false,
 				},
 			},
 		},
@@ -322,6 +349,9 @@ func TestAdmitBatchMultiCriteria(t *testing.T) {
 					IsRunning:   true,
 					IsReady:     true,
 					IsAvailable: false,
+
+					IsPending:     false,
+					IsUnscheduled: false,
 				},
 			},
 			{
@@ -331,6 +361,9 @@ func TestAdmitBatchMultiCriteria(t *testing.T) {
 					IsRunning:   true,
 					IsReady:     true,
 					IsAvailable: false,
+
+					IsPending:     false,
+					IsUnscheduled: false,
 				},
 			},
 			{
@@ -340,6 +373,9 @@ func TestAdmitBatchMultiCriteria(t *testing.T) {
 					IsRunning:   true,
 					IsReady:     false,
 					IsAvailable: false,
+
+					IsPending:     false,
+					IsUnscheduled: false,
 				},
 			},
 			{
@@ -349,6 +385,9 @@ func TestAdmitBatchMultiCriteria(t *testing.T) {
 					IsRunning:   true,
 					IsReady:     true,
 					IsAvailable: true,
+
+					IsPending:     false,
+					IsUnscheduled: false,
 				},
 			},
 			{
@@ -358,6 +397,9 @@ func TestAdmitBatchMultiCriteria(t *testing.T) {
 					IsRunning:   true,
 					IsReady:     true,
 					IsAvailable: true,
+
+					IsPending:     false,
+					IsUnscheduled: false,
 				},
 			},
 		},

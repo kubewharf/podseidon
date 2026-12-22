@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/kubewharf/podseidon/util/haschange"
 )
@@ -41,6 +42,45 @@ func (cause Cause) BitToString() string {
 	default:
 		panic("bad receiver")
 	}
+}
+
+func TestAssignPtr(t *testing.T) {
+	t.Parallel()
+
+	var target *string
+	initial := haschange.New[Cause]()
+	haschange.AssignPtr(&initial, &target, "", CauseFoo)
+	require.NotNil(t, target)
+	assert.Empty(t, *target)
+	assert.Equal(t, "Foo", initial.String())
+
+	original := target
+	changed := haschange.New[Cause]()
+	haschange.AssignPtr(&changed, &target, "", CauseFoo)
+	assert.Same(t, original, target)
+	assert.False(t, changed.HasChanged())
+
+	haschange.AssignPtr(&changed, &target, "updated", CauseBar)
+	require.NotNil(t, target)
+	assert.Equal(t, "updated", *target)
+	assert.Empty(t, *original)
+	assert.Equal(t, "Bar", changed.String())
+}
+
+//nolint:paralleltest // testing.AllocsPerRun cannot run in a parallel test.
+func TestAssignPtrUnchangedNoAllocations(t *testing.T) {
+	value := int32(1)
+	target := &value
+	changed := haschange.New[Cause]()
+	changed.Add(CauseFoo)
+
+	allocs := testing.AllocsPerRun(100, func() {
+		haschange.AssignPtr(&changed, &target, value, CauseBar)
+	})
+
+	assert.Zero(t, allocs)
+	assert.Same(t, &value, target)
+	assert.Equal(t, "Foo", changed.String())
 }
 
 func TestChangedString(t *testing.T) {

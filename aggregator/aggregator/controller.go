@@ -835,9 +835,9 @@ func aggregateStatus(
 			availableReplicas++
 		}
 
-		if pod.Status.Phase == corev1.PodPending {
+		if podStatus.IsPending {
 			pendingReplicas++
-			if pod.Spec.NodeName == "" {
+			if podStatus.IsUnscheduled {
 				unscheduledPendingReplicas++
 			}
 		}
@@ -847,9 +847,8 @@ func aggregateStatus(
 	haschange.Assign(changed, &target.ScheduledReplicas, scheduledReplicas, observer.StatusChangeCauseScheduled)
 	haschange.Assign(changed, &target.RunningReplicas, runningReplicas, observer.StatusChangeCauseRunning)
 	haschange.Assign(changed, &target.AvailableReplicas, availableReplicas, observer.StatusChangeCauseAvailable)
-
-	assignOptionalInt32(changed, &target.PendingReplicas, pendingReplicas, observer.StatusChangeCausePending)
-	assignOptionalInt32(
+	haschange.AssignPtr(changed, &target.PendingReplicas, pendingReplicas, observer.StatusChangeCausePending)
+	haschange.AssignPtr(
 		changed,
 		&target.UnscheduledPendingReplicas,
 		unscheduledPendingReplicas,
@@ -867,18 +866,6 @@ func aggregateStatus(
 	})
 
 	return nil
-}
-
-func assignOptionalInt32(
-	changed *haschange.Changed[observer.StatusChangeCause],
-	target **int32,
-	value int32,
-	cause observer.StatusChangeCause,
-) {
-	if *target == nil || **target != value {
-		*target = &value
-		changed.Add(cause)
-	}
 }
 
 // Clean up obsolete admission history observed by the current aggregation.

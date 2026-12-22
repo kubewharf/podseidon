@@ -58,7 +58,7 @@ func TestReconcileEmpty(t *testing.T) {
 				IsAggregateOnly: true,
 				ReadyFor:        optional.Some(time.Second),
 				Phase:           corev1.PodRunning,
-				IsUnscheduled:   false,
+				ScheduledStatus: corev1.ConditionTrue,
 				NodeName:        "worker-1",
 			}: 0,
 		},
@@ -130,7 +130,7 @@ func TestReconcileAllAvailable(t *testing.T) {
 				IsAggregateOnly: true,
 				ReadyFor:        optional.Some(time.Second),
 				Phase:           corev1.PodRunning,
-				IsUnscheduled:   false,
+				ScheduledStatus: corev1.ConditionTrue,
 				NodeName:        "worker-1",
 			}: 5,
 		},
@@ -167,7 +167,7 @@ func TestReconcileSomeReadyButUnavailable(t *testing.T) {
 				IsAggregateOnly: true,
 				ReadyFor:        optional.Some(time.Second),
 				Phase:           corev1.PodRunning,
-				IsUnscheduled:   false,
+				ScheduledStatus: corev1.ConditionTrue,
 				NodeName:        "worker-1",
 			}: 2,
 			{
@@ -175,7 +175,7 @@ func TestReconcileSomeReadyButUnavailable(t *testing.T) {
 				IsAggregateOnly: true,
 				ReadyFor:        optional.Some(time.Second * 5),
 				Phase:           corev1.PodRunning,
-				IsUnscheduled:   false,
+				ScheduledStatus: corev1.ConditionTrue,
 				NodeName:        "worker-1",
 			}: 3,
 			{
@@ -183,7 +183,7 @@ func TestReconcileSomeReadyButUnavailable(t *testing.T) {
 				IsAggregateOnly: true,
 				ReadyFor:        optional.Some(time.Second * 5),
 				Phase:           corev1.PodRunning,
-				IsUnscheduled:   false,
+				ScheduledStatus: corev1.ConditionTrue,
 				NodeName:        "worker-1",
 			}: 2,
 		},
@@ -239,7 +239,7 @@ func TestReconcilePendingReplicas(t *testing.T) {
 				IsAggregateOnly: false,
 				ReadyFor:        optional.None[time.Duration](),
 				Phase:           corev1.PodPending,
-				IsUnscheduled:   false,
+				ScheduledStatus: corev1.ConditionTrue,
 				NodeName:        "",
 			}: 2,
 			{
@@ -247,7 +247,31 @@ func TestReconcilePendingReplicas(t *testing.T) {
 				IsAggregateOnly: false,
 				ReadyFor:        optional.None[time.Duration](),
 				Phase:           corev1.PodPending,
-				IsUnscheduled:   true,
+				ScheduledStatus: corev1.ConditionFalse,
+				NodeName:        "",
+			}: 1,
+			{
+				IsDeleted:       false,
+				IsAggregateOnly: false,
+				ReadyFor:        optional.None[time.Duration](),
+				Phase:           corev1.PodPending,
+				ScheduledStatus: corev1.ConditionUnknown,
+				NodeName:        "",
+			}: 2,
+			{
+				IsDeleted:       false,
+				IsAggregateOnly: false,
+				ReadyFor:        optional.None[time.Duration](),
+				Phase:           corev1.PodPending,
+				ScheduledStatus: "",
+				NodeName:        "",
+			}: 2,
+			{
+				IsDeleted:       false,
+				IsAggregateOnly: false,
+				ReadyFor:        optional.None[time.Duration](),
+				Phase:           corev1.PodPending,
+				ScheduledStatus: corev1.ConditionFalse,
 				NodeName:        "worker-1",
 			}: 3,
 			{
@@ -255,7 +279,7 @@ func TestReconcilePendingReplicas(t *testing.T) {
 				IsAggregateOnly: false,
 				ReadyFor:        optional.None[time.Duration](),
 				Phase:           corev1.PodRunning,
-				IsUnscheduled:   true,
+				ScheduledStatus: corev1.ConditionFalse,
 				NodeName:        "",
 			}: 4,
 			{
@@ -263,7 +287,7 @@ func TestReconcilePendingReplicas(t *testing.T) {
 				IsAggregateOnly: false,
 				ReadyFor:        optional.None[time.Duration](),
 				Phase:           corev1.PodRunning,
-				IsUnscheduled:   false,
+				ScheduledStatus: corev1.ConditionTrue,
 				NodeName:        "worker-1",
 			}: 1,
 			{
@@ -271,14 +295,14 @@ func TestReconcilePendingReplicas(t *testing.T) {
 				IsAggregateOnly: false,
 				ReadyFor:        optional.None[time.Duration](),
 				Phase:           corev1.PodPending,
-				IsUnscheduled:   true,
+				ScheduledStatus: corev1.ConditionFalse,
 				NodeName:        "",
 			}: 2,
 		},
 		ExpectInitial: ExpectState{
 			ErrTag: optional.None[string](),
 			Summary: podseidonv1a1.PodProtectorStatusSummary{
-				Total:               10,
+				Total:               15,
 				AggregatedAvailable: 0,
 				MaxLatencyMillis:    0,
 				EstimatedAvailable:  0,
@@ -288,8 +312,8 @@ func TestReconcilePendingReplicas(t *testing.T) {
 			},
 			AssertNoCells:              false,
 			AssertPendingReplicas:      true,
-			PendingReplicas:            ptr.To(int32(5)),
-			UnscheduledPendingReplicas: ptr.To(int32(2)),
+			PendingReplicas:            ptr.To(int32(10)),
+			UnscheduledPendingReplicas: ptr.To(int32(1)),
 		},
 		ExpectLater: optional.None[ExpectLaterState](),
 	})
@@ -300,7 +324,7 @@ type PodSetup struct {
 	IsAggregateOnly bool
 	ReadyFor        optional.Optional[time.Duration]
 	Phase           corev1.PodPhase
-	IsUnscheduled   bool
+	ScheduledStatus corev1.ConditionStatus
 	NodeName        string
 }
 
@@ -326,11 +350,6 @@ func (setup PodSetup) makePod(clk clock.Clock) *corev1.Pod {
 					Status:             corev1.ConditionFalse,
 					LastTransitionTime: metav1.Time{Time: clk.Now()},
 				},
-				{
-					Type:               corev1.PodScheduled,
-					Status:             corev1.ConditionTrue,
-					LastTransitionTime: metav1.Time{Time: clk.Now()},
-				},
 			},
 			Phase: setup.Phase,
 		},
@@ -340,8 +359,12 @@ func (setup PodSetup) makePod(clk clock.Clock) *corev1.Pod {
 		pod.Status.Phase = corev1.PodRunning
 	}
 
-	if setup.IsUnscheduled {
-		pod.Status.Conditions[1].Status = corev1.ConditionFalse
+	if setup.ScheduledStatus != "" {
+		pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{
+			Type:               corev1.PodScheduled,
+			Status:             setup.ScheduledStatus,
+			LastTransitionTime: metav1.Time{Time: clk.Now()},
+		})
 	}
 
 	if setup.IsDeleted {
