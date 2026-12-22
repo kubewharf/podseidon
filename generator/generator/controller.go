@@ -251,6 +251,8 @@ func ReconcileItem(
 			reqmt := pair.Right.Left
 			currentPpr := pair.Right.Right
 
+			// Cleanup is best effort; failures are observed without blocking reconciliation.
+			currentPpr = tryRemoveMalformedCells(reconcileCtx, obs, pprClient, currentPpr)
 			action, err := tryReconcile(
 				reconcileCtx,
 				obs,
@@ -290,6 +292,83 @@ func ReconcileItem(
 	}
 
 	return nil
+}
+
+func tryRemoveMalformedCells(
+	ctx context.Context,
+	obs observer.Observer,
+	pprClient podseidonv1a1client.PodseidonV1alpha1Interface,
+	currentPpr optional.Optional[*podseidonv1a1.PodProtector],
+) optional.Optional[*podseidonv1a1.PodProtector] {
+	if currentPpr.IsNone() {
+		return currentPpr
+	}
+
+	current := currentPpr.MustGet("checked currentPpr.IsNone() above")
+	removed := 0
+	retained := 0
+
+	for _, cell := range current.Status.Cells {
+		if cell.CellId != "" {
+			continue
+		}
+
+		if isRemovableMalformedCell(cell) {
+			removed++
+		} else {
+			retained++
+		}
+	}
+
+	if removed == 0 {
+		if retained != 0 {
+			obs.MalformedCells(ctx, observer.MalformedCells{
+				PprName: current.Name, Removed: 0, Retained: retained, Err: nil,
+			})
+		}
+		return currentPpr
+	}
+
+	nextCells := make([]podseidonv1a1.PodProtectorCellStatus, 0, len(current.Status.Cells)-removed)
+	for _, cell := range current.Status.Cells {
+		if !isRemovableMalformedCell(cell) {
+			nextCells = append(nextCells, cell)
+		}
+	}
+
+	next := current.DeepCopy()
+	next.Status.Cells = nextCells
+
+	updated, err := pprClient.PodProtectors(next.Namespace).
+		UpdateStatus(ctx, next, metav1.UpdateOptions{})
+	if err != nil {
+		obs.MalformedCells(ctx, observer.MalformedCells{
+			PprName:  current.Name,
+			Removed:  0,
+			Retained: retained,
+			Err: errors.TagWrapf(
+				"RemoveMalformedCells",
+				err,
+				"remove zero-value cells with empty cell IDs from PodProtector status",
+			),
+		})
+		return currentPpr
+	}
+
+	obs.MalformedCells(ctx, observer.MalformedCells{
+		PprName:  current.Name,
+		Removed:  removed,
+		Retained: retained,
+		Err:      nil,
+	})
+
+	return optional.Some(updated)
+}
+
+func isRemovableMalformedCell(cell podseidonv1a1.PodProtectorCellStatus) bool {
+	return cell.CellId == "" &&
+		reflect.DeepEqual(cell.Aggregation, podseidonv1a1.PodProtectorAggregation{}) &&
+		len(cell.History.Buckets) == 0
 }
 
 //nolint:cyclop
