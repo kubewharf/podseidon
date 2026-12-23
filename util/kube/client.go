@@ -52,9 +52,9 @@ var NewClient = component.Declare(
 	},
 	func(_ ClientArgs, requests *component.DepRequests) ClientDeps {
 		component.DepPtr(requests, kubemetrics.NewComp(kubemetrics.CompArgs{}))
-		return ClientDeps{}
+		return ClientDeps{adapter: component.DepPtr(requests, NewConfigAdapter(nil))}
 	},
-	func(_ context.Context, _ ClientArgs, options ClientOptions, _ ClientDeps) (*ClientState, error) {
+	func(_ context.Context, args ClientArgs, options ClientOptions, deps ClientDeps) (*ClientState, error) {
 		restConfig, err := clientcmd.BuildConfigFromFlags(
 			*options.MasterUrl,
 			*options.KubeconfigPath,
@@ -67,6 +67,13 @@ var NewClient = component.Declare(
 
 		// Accept protobuf for better pod list performance
 		restConfig.AcceptContentTypes = "application/vnd.kubernetes.protobuf,application/json"
+
+		baseConfig := rest.CopyConfig(restConfig)
+		adapter := deps.adapter.Get()
+		restConfig, err = adaptConfig(adapter, args.ClusterName, baseConfig)
+		if err != nil {
+			return nil, err
+		}
 
 		kubeClientSet, err := kubernetes.NewForConfig(restConfig)
 		if err != nil {
@@ -87,6 +94,8 @@ var NewClient = component.Declare(
 		}
 
 		return &ClientState{
+			baseConfig:         baseConfig,
+			adapter:            adapter,
 			restConfig:         restConfig,
 			kubeClientSet:      kubeClientSet,
 			podseidonClientSet: podseidonClientSet,
@@ -188,9 +197,13 @@ func (options *GlobalClientOptions) PatchRestConfig(restConfig *rest.Config) {
 	rest.AddUserAgent(restConfig, *options.UserAgent)
 }
 
-type ClientDeps struct{}
+type ClientDeps struct {
+	adapter component.Dep[ConfigAdapter]
+}
 
 type ClientState struct {
+	baseConfig *rest.Config
+	adapter    ConfigAdapter
 	restConfig *rest.Config
 
 	kubeClientSet      kubernetes.Interface
@@ -200,7 +213,15 @@ type ClientState struct {
 // This method should only be used for constructing extension client sets for a cluster.
 // Not supported by `MockClient`.
 func (client *Client) RestConfig() *rest.Config {
-	return client.state.restConfig
+	return rest.CopyConfig(client.state.restConfig)
+}
+
+// RestConfigForHost adapts a derived endpoint independently using the original
+// credentials and wrappers, without inheriting the parent endpoint's adapter.
+func (client *Client) RestConfigForHost(host string) (*rest.Config, error) {
+	config := rest.CopyConfig(client.state.baseConfig)
+	config.Host = host
+	return adaptConfig(client.state.adapter, "", config)
 }
 
 func (client *Client) NativeClientSet() kubernetes.Interface {
@@ -233,6 +254,8 @@ func MockClient(objects ...runtime.Object) *Client {
 	return &Client{
 		targetNs: ptr.To(metav1.NamespaceAll),
 		state: &ClientState{
+			baseConfig:         new(rest.Config),
+			adapter:            nil,
 			restConfig:         new(rest.Config),
 			kubeClientSet:      kubernetesfake.NewSimpleClientset(nativeObjects...),
 			podseidonClientSet: podseidonfakeclient.NewSimpleClientset(podseidonObjects...),

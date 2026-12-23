@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
+	policyv1client "k8s.io/client-go/kubernetes/typed/policy/v1"
 	corev1listers "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/cache/sharding"
@@ -50,6 +51,7 @@ import (
 	"github.com/kubewharf/podseidon/util/util"
 	"github.com/kubewharf/podseidon/util/worker"
 
+	"github.com/kubewharf/podseidon/aggregator/budgetdispatcher"
 	"github.com/kubewharf/podseidon/aggregator/constants"
 	"github.com/kubewharf/podseidon/aggregator/observer"
 	"github.com/kubewharf/podseidon/aggregator/synctime"
@@ -59,6 +61,7 @@ var NewController = component.Declare(
 	func(ControllerArgs) string { return "aggregator" },
 	func(_ ControllerArgs, fs *flag.FlagSet) ControllerOptions {
 		return ControllerOptions{
+			publishBudget: fs.Bool("publish-budget", false, "publish global PPR budget to member PDB annotations"),
 			cellId: fs.String(
 				"cell-id",
 				"default",
@@ -155,9 +158,15 @@ var NewController = component.Declare(
 
 type ControllerArgs struct {
 	Clock clock.WithTicker
+	// BudgetMapping optionally identifies member PDBs for global budget publication.
+	BudgetMapping budgetdispatcher.Mapping
+	// CheckTargetSupportPodSharding optionally checks client capabilities before creating
+	// Pod informer shards. Nil keeps the native server capability contract.
+	CheckTargetSupportPodSharding func(*kube.Client, int) error
 }
 
 type ControllerOptions struct {
+	publishBudget     *bool // publishBudget enables stateless member PDB publication after reconciliation.
 	cellId            *string
 	pprLabelSelector  *labels.Selector
 	podLabelSelector  *labels.Selector
@@ -235,6 +244,11 @@ func initController(
 	if *options.podInformerShards < 1 {
 		return nil, errors.TagErrorf("TooFewShards", "--aggregator-pod-informer-shards must be a positive integer")
 	}
+	if args.CheckTargetSupportPodSharding != nil {
+		if err := args.CheckTargetSupportPodSharding(deps.workerClient.Get(), *options.podInformerShards); err != nil {
+			return nil, errors.TagWrapf("PodInformerCapabilities", err, "validate worker Pod informer capabilities")
+		}
+	}
 
 	podIndex := labelindex.NewLocked(
 		labelindex.NewNamespaced(labelindex.NewSets[string], labelindex.ErrorErrAdapter{}),
@@ -279,9 +293,20 @@ func initController(
 		prereqs[fmt.Sprintf("pod-informer-%d-synced", shardNumber)] = worker.HasSyncedPrereq(podInformer.HasSynced)
 	}
 
+	var pdbClient policyv1client.PolicyV1Interface
+	if *options.publishBudget {
+		pdbClient = deps.workerClient.Get().NativeClientSet().PolicyV1()
+	}
 	queue.SetExecutor(
 		func(ctx context.Context, item pprutil.PodProtectorKey) error {
-			return reconcile(ctx, args, options, deps, queue, &state.caches, item)
+			aggregationErr := reconcile(ctx, args, options, deps, queue, &state.caches, item)
+			if !*options.publishBudget {
+				return aggregationErr
+			}
+			// Read the latest PPR after every reconciliation. Publication errors
+			// use the same worker retry; no separate state, queue or timers.
+			return errors.Join(aggregationErr, budgetdispatcher.Dispatch(ctx, item, deps.pprInformer.Get(),
+				pdbClient, args.BudgetMapping, *options.cellId))
 		},
 		prereqs,
 	)
